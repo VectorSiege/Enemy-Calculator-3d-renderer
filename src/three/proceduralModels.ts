@@ -608,7 +608,7 @@ export function buildEnemyModel3D(
 
   const hitMeshes: THREE.Mesh[] = [];
   const sil = target.silhouette;
-  const loadout = overrideLoadout ?? getEnemyLoadoutForSpawn(sil, enemyIdx);
+  const loadout = overrideLoadout ?? getEnemyLoadoutForSpawn(sil, enemyIdx, target.shieldHp);
 
   const armorColor =
     sil === 'titan'

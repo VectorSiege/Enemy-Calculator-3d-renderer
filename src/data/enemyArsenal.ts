@@ -3,6 +3,8 @@ import {
   EnemyLoadoutSpec,
   EnemyMeleeWeaponId,
   EnemyRangedWeaponId,
+  EnemyWeaponCatalog,
+  EnemyWeaponId,
   EnemyWeaponSpec,
   TargetProfile,
   TargetSilhouette,
@@ -50,7 +52,7 @@ export const ENEMY_WEAPONS: Record<
     id: 'enemy_plasma',
     kind: 'RANGED',
     name: 'Plasma Rifle',
-    damage: 12,
+    damage: 3,
     pellets: 1,
     rpm: 360,
     reloadSec: 9.0,
@@ -65,7 +67,7 @@ export const ENEMY_WEAPONS: Record<
     id: 'enemy_20mm',
     kind: 'RANGED',
     name: '20mm Cannon',
-    damage: 8,
+    damage: 2,
     pellets: 1,
     rpm: 140,
     reloadSec: 6.0,
@@ -80,7 +82,7 @@ export const ENEMY_WEAPONS: Record<
     id: 'enemy_atgm',
     kind: 'RANGED',
     name: 'ATGM Launcher',
-    damage: 6,
+    damage: 3,
     pellets: 1,
     rpm: 300,
     reloadSec: 6.0,
@@ -96,7 +98,8 @@ export const ENEMY_WEAPONS: Record<
     id: 'enemy_rocket_pods',
     kind: 'RANGED',
     name: 'Rocket Pods',
-    damage: 5,
+    damage: 0.8,
+    splashDamage: 1.2,
     pellets: 1,
     rpm: 240,
     reloadSec: 9.0,
@@ -105,14 +108,14 @@ export const ENEMY_WEAPONS: Record<
     baseSpreadDeg: 2.4,
     recoilRecoverPerSec: 5.5,
     projectileSpeed: 30,
-    splashRadiusM: 1.0,
+    splashRadiusM: 2.0,
     colorHex: 0xff7b29,
   },
   enemy_long_sword: {
     id: 'enemy_long_sword',
     kind: 'MELEE',
     name: 'Long Sword',
-    damage: 19,
+    damage: 6,
     pellets: 1,
     rpm: 165,
     reloadSec: 0,
@@ -129,7 +132,7 @@ export const ENEMY_WEAPONS: Record<
     id: 'enemy_great_sword',
     kind: 'MELEE',
     name: 'Great Sword',
-    damage: 32,
+    damage: 12,
     pellets: 1,
     rpm: 72,
     reloadSec: 0,
@@ -175,14 +178,99 @@ const MELEE_POOL: EnemyMeleeWeaponId[] = [
   'enemy_halberd',
 ];
 
+export function cloneEnemyWeapons(): EnemyWeaponCatalog {
+  const out = {} as EnemyWeaponCatalog;
+  (Object.keys(ENEMY_WEAPONS) as EnemyWeaponId[]).forEach((id) => {
+    const spec = ENEMY_WEAPONS[id];
+    out[id] = {
+      ...spec,
+      comboDamages: spec.comboDamages ? [...spec.comboDamages] : undefined,
+    };
+  });
+  return out;
+}
+
+export interface ChassisArsenalInfo {
+  hasShield: boolean;
+  defaultShieldHp: number;
+  shieldRoleNote: string;
+  rangedWeaponIds: EnemyRangedWeaponId[];
+  meleeWeaponIds: EnemyMeleeWeaponId[];
+  podWeaponId: EnemyRangedWeaponId | null;
+}
+
+/**
+ * Describes every weapon, hardpoint pod, and ballistic shield that a given hostile chassis
+ * silhouette can deploy with so the Targets tab exposes live-tunable loadout specs.
+ */
+export function getChassisArsenalInfo(silhouette: TargetSilhouette): ChassisArsenalInfo {
+  if (silhouette === 'drone') {
+    return {
+      hasShield: false,
+      defaultShieldHp: 0,
+      shieldRoleNote: 'Unshielded aerial chassis',
+      rangedWeaponIds: ['enemy_atgm'],
+      meleeWeaponIds: [],
+      podWeaponId: 'enemy_atgm',
+    };
+  }
+  if (silhouette === 'swarmer') {
+    return {
+      hasShield: false,
+      defaultShieldHp: 0,
+      shieldRoleNote: 'Unshielded flanker',
+      rangedWeaponIds: ['enemy_ar', 'enemy_shotgun'],
+      meleeWeaponIds: [],
+      podWeaponId: null,
+    };
+  }
+  if (silhouette === 'mech') {
+    return {
+      hasShield: false,
+      defaultShieldHp: 0,
+      shieldRoleNote: 'Unshielded light strider',
+      rangedWeaponIds: [...RANGED_POOL],
+      meleeWeaponIds: [],
+      podWeaponId: null,
+    };
+  }
+  if (silhouette === 'brute') {
+    return {
+      hasShield: true,
+      defaultShieldHp: 185,
+      shieldRoleNote: 'Ballistic Shield on 2/3 melee variants + twin shoulder rocket pods',
+      rangedWeaponIds: [...RANGED_POOL],
+      meleeWeaponIds: [...MELEE_POOL],
+      podWeaponId: 'enemy_rocket_pods',
+    };
+  }
+  const defaultShieldHp =
+    silhouette === 'tank' ? 320 : silhouette === 'titan' ? 240 : 170;
+  return {
+    hasShield: true,
+    defaultShieldHp,
+    shieldRoleNote: 'Heavy Ballistic Shield on melee & ranged vanguard variants (2/3 spawns)',
+    rangedWeaponIds: [...RANGED_POOL],
+    meleeWeaponIds: [...MELEE_POOL],
+    podWeaponId: null,
+  };
+}
+
 /**
  * Deterministically assigns shields, melee blades, ranged rifles/cannons, ATGM, and Brute rocket pods
- * based on enemy silhouette and spawn index.
+ * based on enemy silhouette, spawn index, and optional user-tuned `shieldHpOverride`.
  */
 export function getEnemyLoadoutForSpawn(
   silhouette: TargetSilhouette,
-  uid: number
+  uid: number,
+  shieldHpOverride?: number
 ): EnemyLoadoutSpec {
+  const resolveShield = (fallbackHp: number): { hasShield: boolean; shieldMaxHp: number } => {
+    const hp =
+      shieldHpOverride !== undefined ? Math.max(0, Math.round(shieldHpOverride)) : fallbackHp;
+    return { hasShield: hp > 0, shieldMaxHp: hp };
+  };
+
   if (silhouette === 'drone') {
     return {
       hasShield: false,
@@ -210,9 +298,10 @@ export function getEnemyLoadoutForSpawn(
   if (silhouette === 'brute') {
     // Brute gets large shields, melee weapons, or ranged weapons PLUS larger shoulder rocket pods
     const variant = uid % 3;
+    const shield = variant !== 1 ? resolveShield(185) : { hasShield: false, shieldMaxHp: 0 };
     return {
-      hasShield: variant !== 1,
-      shieldMaxHp: variant !== 1 ? 185 : 0,
+      hasShield: shield.hasShield,
+      shieldMaxHp: shield.shieldMaxHp,
       rangedWeaponId: variant === 1 ? RANGED_POOL[uid % RANGED_POOL.length] : null,
       meleeWeaponId: variant !== 1 ? MELEE_POOL[uid % MELEE_POOL.length] : null,
       rocketPodWeaponId: 'enemy_rocket_pods',
@@ -224,9 +313,11 @@ export function getEnemyLoadoutForSpawn(
   const roleMod = uid % 3;
   if (roleMod === 0) {
     // Shield + Melee vanguard
+    const baseHp = silhouette === 'tank' ? 320 : silhouette === 'titan' ? 240 : 170;
+    const shield = resolveShield(baseHp);
     return {
-      hasShield: true,
-      shieldMaxHp: silhouette === 'tank' ? 320 : silhouette === 'titan' ? 240 : 170,
+      hasShield: shield.hasShield,
+      shieldMaxHp: shield.shieldMaxHp,
       rangedWeaponId: null,
       meleeWeaponId: MELEE_POOL[uid % MELEE_POOL.length],
       rocketPodWeaponId: null,
@@ -234,9 +325,11 @@ export function getEnemyLoadoutForSpawn(
   }
   if (roleMod === 1) {
     // Shield + Ranged heavy trooper
+    const baseHp = silhouette === 'tank' ? 300 : silhouette === 'titan' ? 220 : 160;
+    const shield = resolveShield(baseHp);
     return {
-      hasShield: true,
-      shieldMaxHp: silhouette === 'tank' ? 300 : silhouette === 'titan' ? 220 : 160,
+      hasShield: shield.hasShield,
+      shieldMaxHp: shield.shieldMaxHp,
       rangedWeaponId: RANGED_POOL[(uid + 1) % RANGED_POOL.length],
       meleeWeaponId: null,
       rocketPodWeaponId: null,
@@ -336,11 +429,11 @@ export function buildInitialEnemyComponents(
       leftArm: false,
       rightArm: false,
     },
-    atgmHp: 90,
-    atgmMaxHp: 90,
+    atgmHp: Math.max(1, Math.round(profile.atgmPodHp ?? 90)),
+    atgmMaxHp: Math.max(1, Math.round(profile.atgmPodHp ?? 90)),
     atgmDestroyed: false,
-    rocketPodHp: 120,
-    rocketPodMaxHp: 120,
+    rocketPodHp: Math.max(1, Math.round(profile.rocketPodHp ?? 120)),
+    rocketPodMaxHp: Math.max(1, Math.round(profile.rocketPodHp ?? 120)),
     rocketPodDestroyed: false,
     regionHits: {
       head: 0,

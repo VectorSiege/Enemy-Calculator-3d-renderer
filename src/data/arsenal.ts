@@ -890,9 +890,10 @@ export const TARGET_PROFILES: TargetProfile[] = [
     specialAttackSpeedMult: 0.7,
     clawDamage: 9,
     dualClawDamage: 18,
+    shieldHp: 170,
     threatRating: 'CLASS IV',
     description:
-      'Oversized armored trooper (440 HP, 140 stagger health, 4.4 m/s, 1.2x stagger mult) with a 2.4x visor weakspot and 9 / 18 DMG strikes.',
+      'Oversized armored trooper (440 HP, 170 Shield HP, 140 stagger health, 4.4 m/s, 1.2x stagger mult) deploying with ballistic shields, melee blades, or ranged rifles.',
   },
   {
     id: 'stalker_mech',
@@ -915,9 +916,10 @@ export const TARGET_PROFILES: TargetProfile[] = [
     specialAttackSpeedMult: 1.0,
     clawDamage: 6,
     dualClawDamage: 9,
+    shieldHp: 0,
     threatRating: 'CLASS V',
     description:
-      'Agile strider (160 HP, 6.2 m/s, 1.4x stagger mult) utilizing aggressive swarm flanking, weaves, and sudden lunges into dual-talon range.',
+      'Agile strider (160 HP, 6.2 m/s, 1.4x stagger mult) utilizing ranged rifles/cannons with aggressive swarm flanking, cover peeks, and sudden weaves.',
   },
   {
     id: 'chitin_titan',
@@ -941,9 +943,10 @@ export const TARGET_PROFILES: TargetProfile[] = [
     specialAttackSpeedMult: 0.3,
     clawDamage: 16,
     dualClawDamage: 28,
+    shieldHp: 240,
     threatRating: 'APEX',
     description:
-      'Towering 900 HP bio-mineral siege juggernaut (+20% girth, +30% height) advancing at 4.4 m/s (up to 5.8 m/s) with 180 stagger health and 16 / 28 DMG bone-scythe slams.',
+      'Towering 900 HP bio-mineral siege juggernaut (240 Shield HP, 4.4–5.8 m/s, 180 stagger health) wielding heavy blades, shields, or ranged cannons.',
   },
   {
     id: 'vanguard_drone',
@@ -966,9 +969,12 @@ export const TARGET_PROFILES: TargetProfile[] = [
     specialAttackSpeedMult: 1.0,
     clawDamage: 7,
     dualClawDamage: 7,
+    shieldHp: 0,
+    atgmPodHp: 90,
+    atgmPodArmorMult: 0.6,
     threatRating: 'CLASS III',
     description:
-      'Hovering 135 HP ranged interceptor (6.2 m/s, 60 stagger health) that glides along rear sightlines and fires arcing 7-DMG plasma bolts.',
+      'Hovering 135 HP aerial ATGM platform (6.2 m/s, 60 stagger health) carrying a destructible 90-HP (0.6x armor) dorsal ATGM launcher firing 3-DMG homing missiles.',
   },
   {
     id: 'bastion_tank',
@@ -992,9 +998,10 @@ export const TARGET_PROFILES: TargetProfile[] = [
     specialAttackSpeedMult: 0.45,
     clawDamage: 28,
     dualClawDamage: 48,
+    shieldHp: 320,
     threatRating: 'SIEGE VI',
     description:
-      'Slow 2.3 m/s heavily plated dreadnought soaking 1250 HP with thick composite shielding and crushing 28 / 48 DMG hydraulic impacts.',
+      'Slow 2.3 m/s heavily plated dreadnought soaking 1250 HP with 320-HP composite ballistic shields and heavy weapon loadouts.',
   },
   {
     id: 'skitter_swarmer',
@@ -1018,9 +1025,10 @@ export const TARGET_PROFILES: TargetProfile[] = [
     specialAttackSpeedMult: 1.2,
     clawDamage: 7,
     dualClawDamage: 11,
+    shieldHp: 0,
     threatRating: 'CLASS III',
     description:
-      'Agile 120 HP hunter (7.0 m/s, +60% frame) that splits apart to encircle players, flanks rapidly when outside camera view, strikes for 7 / 11 DMG, and breaks contact after attacking.',
+      'Agile 120 HP hunter (7.0 m/s, +60% frame) that splits apart to encircle players, flanks rapidly with AR/Shotgun fire, and breaks contact after engaging.',
   },
   {
     id: 'ravager_brute',
@@ -1044,9 +1052,12 @@ export const TARGET_PROFILES: TargetProfile[] = [
     specialAttackSpeedMult: 1.15,
     clawDamage: 14,
     dualClawDamage: 24,
+    shieldHp: 185,
+    rocketPodHp: 120,
+    rocketPodArmorMult: 0.8,
     threatRating: 'CLASS V+',
     description:
-      'Relentless 560 HP chitin-plated hunter resembling the Bio-Titan but lighter and far more aggressive—lunges repeatedly with rapid 14 / 24 DMG cleaves.',
+      'Relentless 560 HP bio-breaker (185 Shield HP) equipped with destructible 120-HP (0.8x armor) twin shoulder rocket pods (0.8 direct / 1.2 splash @ 2m) alongside blades or firearms.',
   },
 ];
 

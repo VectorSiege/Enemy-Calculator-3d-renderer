@@ -28,6 +28,7 @@ import { TargetsScreen } from './components/TargetsScreen';
 import { TelemetryArchiveScreen } from './components/TelemetryArchiveScreen';
 import { TopBar } from './components/TopBar';
 import { GRENADES, TARGET_PROFILES, WEAPONS } from './data/arsenal';
+import { cloneEnemyWeapons } from './data/enemyArsenal';
 import {
   computeTheoreticalTelemetry,
   getEffectiveReloadDurationMs,
@@ -39,6 +40,9 @@ import {
   AppScreen,
   CombatLogEntry,
   EnemyEncounterRecord,
+  EnemyWeaponCatalog,
+  EnemyWeaponId,
+  EnemyWeaponSpec,
   GrenadeId,
   GrenadeProfile,
   RoomLayoutId,
@@ -56,7 +60,8 @@ const MAX_PLAYER_HP = 100;
 const REGEN_HP_CAP = Math.round(MAX_PLAYER_HP * 0.4);
 const OUT_OF_COMBAT_WINDOW_SEC = 5.0;
 const REGEN_HP_PER_SEC = 4.0;
-const MEDKIT_COOLDOWN_SEC = 12.0;
+const MEDKIT_COOLDOWN_SEC = 8.0;
+const MEDKIT_KILL_CDR_SEC = 0.7;
 const MAX_SPAWN_LIMIT = 120;
 
 /**
@@ -255,6 +260,9 @@ export default function App() {
   );
   const [targets, setTargets] = useState<TargetProfile[]>(() =>
     TARGET_PROFILES.map((t) => ({ ...t }))
+  );
+  const [enemyWeapons, setEnemyWeapons] = useState<EnemyWeaponCatalog>(() =>
+    cloneEnemyWeapons()
   );
   const [config, setConfig] = useState<SimulationConfig>(INITIAL_CONFIG);
 
@@ -870,9 +878,24 @@ export default function App() {
     }
   }, []);
 
+  /** Live `TargetsScreen` enemy weapon spec mutator (damage, splash, RPM, reload, speed). */
+  const handleUpdateEnemyWeapon = useCallback(
+    (weaponId: EnemyWeaponId, patch: Partial<EnemyWeaponSpec>) => {
+      setEnemyWeapons((prev) => ({
+        ...prev,
+        [weaponId]: {
+          ...prev[weaponId],
+          ...patch,
+        },
+      }));
+    },
+    []
+  );
+
   const handleResetTargets = useCallback(() => {
     const fresh = TARGET_PROFILES.map((t) => ({ ...t }));
     setTargets(fresh);
+    setEnemyWeapons(cloneEnemyWeapons());
     const active = getTargetById(stateRef.current.config.targetId, fresh);
     setConfig((prev) => ({ ...prev, targetHp: active.defaultHp }));
   }, []);
@@ -1292,6 +1315,15 @@ export default function App() {
       distanceM: 0,
     };
     setLogs((prev) => [entry, ...prev].slice(0, 120));
+  }, []);
+
+  /** Reduces remaining medkit cooldown by 0.7s each time any enemy is eliminated. */
+  const handleEnemyKilled = useCallback(() => {
+    const s = stateRef.current;
+    if (s.medkitCooldownSec > 0) {
+      s.medkitCooldownSec = Math.max(0, s.medkitCooldownSec - MEDKIT_KILL_CDR_SEC);
+      setMedkitCooldownSec(Math.round(s.medkitCooldownSec * 10) / 10);
+    }
   }, []);
 
   /** Replenishes a smaller portion (10%) of ranged ammunition ONLY for the gun currently equipped. */
@@ -1904,6 +1936,7 @@ export default function App() {
                 weapons={weapons}
                 grenades={grenades}
                 targets={targets}
+                enemyWeapons={enemyWeapons}
                 consumableUsages={consumableUsages}
                 weaponAmmoMap={weaponAmmoMap}
                 playerHp={playerHp}
@@ -1936,6 +1969,7 @@ export default function App() {
                 onTriggerShot={handleTriggerShot}
                 onManualReload={handleManualReload}
                 onUseMedkit={handleUseMedkit}
+                onEnemyKilled={handleEnemyKilled}
                 onCollectAmmoBox={handleCollectAmmoBox}
                 onCollectConsumableBox={handleCollectConsumableBox}
                 onSelectGrenade={handleSelectGrenade}
@@ -2050,8 +2084,9 @@ export default function App() {
           <TargetsScreen
             config={config}
             targets={targets}
-            weapons={weapons}
+            enemyWeapons={enemyWeapons}
             onUpdateTarget={handleUpdateTarget}
+            onUpdateEnemyWeapon={handleUpdateEnemyWeapon}
             onResetTargets={handleResetTargets}
             onSelectTargetAndOpenRange={(targetId) => {
               handleSelectTargetPreset(targetId);

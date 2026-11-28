@@ -19,22 +19,69 @@
  * - Inline SVG wireframes highlight weakspot vs armor geometry with zero extra WebGL context overhead.
  */
 import React, { useState } from 'react';
-import { computeTheoreticalTelemetry } from '../engine/ballistics';
-import { SimulationConfig, TargetProfile, WeaponProfile } from '../types/ballistics';
+import { getChassisArsenalInfo } from '../data/enemyArsenal';
+import {
+  EnemyMeleeWeaponId,
+  EnemyRangedWeaponId,
+  EnemyWeaponCatalog,
+  EnemyWeaponId,
+  EnemyWeaponSpec,
+  SimulationConfig,
+  TargetProfile,
+} from '../types/ballistics';
 
 interface TargetsScreenProps {
-  /** Active simulation config (provides current `targetId` and `distanceM` for TTK matrix evaluation). */
+  /** Active simulation config (provides current `targetId`). */
   config: SimulationConfig;
   /** Mutable array of all 7 hostile chassis profiles. */
   targets: TargetProfile[];
-  /** Mutable array of all weapons evaluated in the per-chassis TTK comparison table. */
-  weapons: WeaponProfile[];
+  /** Mutable catalog of all enemy ranged, melee, and pod weapons. */
+  enemyWeapons: EnemyWeaponCatalog;
   /** Merges a partial stat patch into the specified chassis inside `App.tsx`. */
   onUpdateTarget: (targetId: string, patch: Partial<TargetProfile>) => void;
-  /** Restores all chassis stats to factory defaults from `TARGETS`. */
+  /** Merges a partial stat patch into a specific enemy weapon inside `App.tsx`. */
+  onUpdateEnemyWeapon: (weaponId: EnemyWeaponId, patch: Partial<EnemyWeaponSpec>) => void;
+  /** Restores all chassis stats and enemy weapons to factory defaults. */
   onResetTargets: () => void;
   /** Sets the edited chassis as the active range target and switches back to the 3D Range tab. */
   onSelectTargetAndOpenRange: (targetId: string) => void;
+}
+
+const ALL_RANGED_ENEMY_IDS: EnemyRangedWeaponId[] = [
+  'enemy_ar',
+  'enemy_shotgun',
+  'enemy_plasma',
+  'enemy_20mm',
+  'enemy_atgm',
+  'enemy_rocket_pods',
+];
+
+const ALL_MELEE_ENEMY_IDS: EnemyMeleeWeaponId[] = [
+  'enemy_long_sword',
+  'enemy_great_sword',
+  'enemy_halberd',
+];
+
+function computeEnemyWeaponDps(spec: EnemyWeaponSpec): { burstDps: number; sustainedDps: number } {
+  if (spec.kind === 'MELEE') {
+    const avgHit =
+      spec.comboDamages && spec.comboDamages.length > 0
+        ? spec.comboDamages.reduce((a, b) => a + b, 0) / spec.comboDamages.length
+        : spec.damage;
+    const cycleSec = Math.max(
+      0.15,
+      (spec.swingDurationSec ?? 0.5) + 60 / Math.max(10, spec.rpm)
+    );
+    const dps = avgHit / cycleSec;
+    return { burstDps: dps, sustainedDps: dps };
+  }
+  const perShot = spec.damage * Math.max(1, spec.pellets);
+  const shotsPerSec = Math.max(0.1, spec.rpm / 60);
+  const burstDps = perShot * shotsPerSec;
+  const magDumpSec = Math.max(0, spec.magSize - 1) / shotsPerSec;
+  const cycleSec = Math.max(0.1, magDumpSec + spec.reloadSec);
+  const sustainedDps = (perShot * Math.max(1, spec.magSize)) / cycleSec;
+  return { burstDps, sustainedDps };
 }
 
 interface StatInputProps {
@@ -89,14 +136,55 @@ const StatNumberField: React.FC<StatInputProps> = ({
 export const TargetsScreen: React.FC<TargetsScreenProps> = ({
   config,
   targets,
-  weapons,
+  enemyWeapons,
   onUpdateTarget,
+  onUpdateEnemyWeapon,
   onResetTargets,
   onSelectTargetAndOpenRange,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(config.targetId);
   const target: TargetProfile =
     targets.find((t) => t.id === selectedId) ?? targets[0];
+  const arsenalInfo = getChassisArsenalInfo(target.silhouette);
+  const chassisWeaponList: EnemyWeaponId[] = Array.from(
+    new Set<EnemyWeaponId>([
+      ...(arsenalInfo.podWeaponId ? [arsenalInfo.podWeaponId] : []),
+      ...arsenalInfo.rangedWeaponIds,
+      ...arsenalInfo.meleeWeaponIds,
+    ])
+  );
+  const allEnemyWeaponIds: EnemyWeaponId[] = [
+    ...ALL_RANGED_ENEMY_IDS,
+    ...ALL_MELEE_ENEMY_IDS,
+  ];
+  const otherEnemyWeaponList: EnemyWeaponId[] = allEnemyWeaponIds.filter(
+    (wid) => !chassisWeaponList.includes(wid)
+  );
+  const [selectedWeaponId, setSelectedWeaponId] = useState<EnemyWeaponId>(
+    () => chassisWeaponList[0] ?? 'enemy_ar'
+  );
+  const activeWeaponId: EnemyWeaponId = enemyWeapons[selectedWeaponId]
+    ? selectedWeaponId
+    : (chassisWeaponList[0] ?? 'enemy_ar');
+  const activeWeaponSpec = enemyWeapons[activeWeaponId];
+  const activeWeaponDps = computeEnemyWeaponDps(activeWeaponSpec);
+
+  const handleSelectChassis = (t: TargetProfile) => {
+    setSelectedId(t.id);
+    const info = getChassisArsenalInfo(t.silhouette);
+    const firstWeapon =
+      info.podWeaponId ?? info.rangedWeaponIds[0] ?? info.meleeWeaponIds[0] ?? 'enemy_ar';
+    setSelectedWeaponId(firstWeapon);
+  };
+
+  const effectiveShieldHp = target.shieldHp ?? arsenalInfo.defaultShieldHp;
+  const effectiveAtgmPodHp = target.atgmPodHp ?? 90;
+  const effectiveAtgmArmor = target.atgmPodArmorMult ?? 0.6;
+  const effectiveRocketPodHp = target.rocketPodHp ?? 120;
+  const effectiveRocketArmor = target.rocketPodArmorMult ?? 0.8;
+  const atgmSpec = enemyWeapons.enemy_atgm;
+  const rocketPodSpec = enemyWeapons.enemy_rocket_pods;
+  const chassisEquippedIds = new Set<EnemyWeaponId>(chassisWeaponList);
 
   /** Renders the silhouette schematic with weakspot, armor plating, and internal component location pins. */
   const renderSchematicSvg = (t: TargetProfile) => {
@@ -419,7 +507,7 @@ export const TargetsScreen: React.FC<TargetsScreenProps> = ({
             <button
               key={t.id}
               type="button"
-              onClick={() => setSelectedId(t.id)}
+              onClick={() => handleSelectChassis(t)}
               className={`chamfer-md text-left p-4 border transition-colors cursor-pointer ${
                 active
                   ? 'bg-[#1b2332] border-[#ffb300]'
@@ -516,7 +604,9 @@ export const TargetsScreen: React.FC<TargetsScreenProps> = ({
                         : 'Twin Shoulder Rocket Pods'}
                     </span>
                     <span>
-                      {target.silhouette === 'drone' ? '90 HP · 0.6x Armor' : '120 HP · 0.8x Armor'}
+                      {target.silhouette === 'drone'
+                        ? `${effectiveAtgmPodHp} HP · ${effectiveAtgmArmor.toFixed(2)}x Armor`
+                        : `${effectiveRocketPodHp} HP · ${effectiveRocketArmor.toFixed(2)}x Armor`}
                     </span>
                   </div>
                   <div className="text-[10px] text-[#c7bdd9] mt-0.5">
@@ -538,6 +628,18 @@ export const TargetsScreen: React.FC<TargetsScreenProps> = ({
               accent="text-[#ff2a4b]"
               onChange={(val) => onUpdateTarget(target.id, { defaultHp: Math.round(val) })}
             />
+            {arsenalInfo.hasShield && (
+              <StatNumberField
+                label="Ballistic Shield"
+                value={effectiveShieldHp}
+                unit="HP"
+                min={0}
+                max={2000}
+                step={10}
+                accent="text-[#00f0ff]"
+                onChange={(val) => onUpdateTarget(target.id, { shieldHp: Math.round(val) })}
+              />
+            )}
             <StatNumberField
               label="Stagger Health"
               value={target.staggerThreshold}
@@ -608,26 +710,30 @@ export const TargetsScreen: React.FC<TargetsScreenProps> = ({
               accent="text-[#20df78]"
               onChange={(val) => onUpdateTarget(target.id, { moveSpeedMps: val })}
             />
-            <StatNumberField
-              label="Claw Damage"
-              value={target.clawDamage}
-              unit="DMG"
-              min={1}
-              max={200}
-              step={1}
-              accent="text-[#ffb300]"
-              onChange={(val) => onUpdateTarget(target.id, { clawDamage: Math.round(val) })}
-            />
-            <StatNumberField
-              label="Special Claw"
-              value={target.dualClawDamage}
-              unit="DMG"
-              min={1}
-              max={400}
-              step={1}
-              accent="text-[#ff2a4b]"
-              onChange={(val) => onUpdateTarget(target.id, { dualClawDamage: Math.round(val) })}
-            />
+            {target.silhouette !== 'drone' && (
+              <>
+                <StatNumberField
+                  label="Unarmed Strike"
+                  value={target.clawDamage}
+                  unit="DMG"
+                  min={1}
+                  max={200}
+                  step={1}
+                  accent="text-[#ffb300]"
+                  onChange={(val) => onUpdateTarget(target.id, { clawDamage: Math.round(val) })}
+                />
+                <StatNumberField
+                  label="Heavy Fallback"
+                  value={target.dualClawDamage}
+                  unit="DMG"
+                  min={1}
+                  max={400}
+                  step={1}
+                  accent="text-[#ff2a4b]"
+                  onChange={(val) => onUpdateTarget(target.id, { dualClawDamage: Math.round(val) })}
+                />
+              </>
+            )}
             <StatNumberField
               label="Attack Rate"
               value={target.attackSpeedMult}
@@ -665,84 +771,691 @@ export const TargetsScreen: React.FC<TargetsScreenProps> = ({
               onChange={(val) => onUpdateTarget(target.id, { scaleY: val })}
             />
           </div>
+
+          {/* Dedicated ATGM / Rocket Pods Hardpoint Durability Block on fitted chassis */}
+          {target.silhouette === 'drone' && (
+            <div className="bg-[#0d111a] border border-[#a855f7]/60 p-3 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[#1e2638] pb-2">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#c084fc]">
+                  ATGM Launcher Hardpoint Parameters
+                </span>
+                <span className="font-mono text-[10px] text-[#8c9bb5]">
+                  HOMING · {atgmSpec.magSize} RDS · {atgmSpec.rpm} RPM
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <StatNumberField
+                  label="ATGM Pod HP"
+                  value={effectiveAtgmPodHp}
+                  unit="HP"
+                  min={10}
+                  max={1000}
+                  step={5}
+                  accent="text-[#c084fc]"
+                  onChange={(val) => onUpdateTarget(target.id, { atgmPodHp: Math.round(val) })}
+                />
+                <StatNumberField
+                  label="ATGM Pod Armor"
+                  value={effectiveAtgmArmor}
+                  unit="x"
+                  min={0.1}
+                  max={2.0}
+                  step={0.05}
+                  accent="text-[#00f0ff]"
+                  onChange={(val) => onUpdateTarget(target.id, { atgmPodArmorMult: val })}
+                />
+                <StatNumberField
+                  label="ATGM Damage"
+                  value={atgmSpec.damage}
+                  unit="DMG"
+                  min={0.1}
+                  max={100}
+                  step={0.1}
+                  accent="text-[#ff2a4b]"
+                  onChange={(val) => onUpdateEnemyWeapon('enemy_atgm', { damage: val })}
+                />
+                <StatNumberField
+                  label="ATGM Speed"
+                  value={atgmSpec.projectileSpeed}
+                  unit="M/S"
+                  min={8}
+                  max={120}
+                  step={1}
+                  accent="text-[#20df78]"
+                  onChange={(val) =>
+                    onUpdateEnemyWeapon('enemy_atgm', { projectileSpeed: Math.round(val) })
+                  }
+                />
+                <StatNumberField
+                  label="ATGM Reload"
+                  value={atgmSpec.reloadSec}
+                  unit="SEC"
+                  min={1}
+                  max={30}
+                  step={0.5}
+                  accent="text-[#ffb300]"
+                  onChange={(val) => onUpdateEnemyWeapon('enemy_atgm', { reloadSec: val })}
+                />
+                <StatNumberField
+                  label="Homing Turn"
+                  value={atgmSpec.homingTurnRateRad ?? 1.42}
+                  unit="RAD/S"
+                  min={0.1}
+                  max={5.0}
+                  step={0.05}
+                  accent="text-[#c084fc]"
+                  onChange={(val) =>
+                    onUpdateEnemyWeapon('enemy_atgm', { homingTurnRateRad: val })
+                  }
+                />
+              </div>
+            </div>
+          )}
+
+          {target.silhouette === 'brute' && (
+            <div className="bg-[#0d111a] border border-[#ff7b29]/60 p-3 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[#1e2638] pb-2">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#ff7b29]">
+                  Twin Shoulder Rocket Pods Parameters
+                </span>
+                <span className="font-mono text-[10px] text-[#8c9bb5]">
+                  {rocketPodSpec.magSize} RDS · {rocketPodSpec.rpm} RPM
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <StatNumberField
+                  label="Rocket Pod HP"
+                  value={effectiveRocketPodHp}
+                  unit="HP"
+                  min={10}
+                  max={1000}
+                  step={5}
+                  accent="text-[#ff7b29]"
+                  onChange={(val) => onUpdateTarget(target.id, { rocketPodHp: Math.round(val) })}
+                />
+                <StatNumberField
+                  label="Pod Armor Mult"
+                  value={effectiveRocketArmor}
+                  unit="x"
+                  min={0.1}
+                  max={2.0}
+                  step={0.05}
+                  accent="text-[#00f0ff]"
+                  onChange={(val) => onUpdateTarget(target.id, { rocketPodArmorMult: val })}
+                />
+                <StatNumberField
+                  label="Direct Damage"
+                  value={rocketPodSpec.damage}
+                  unit="DMG"
+                  min={0.1}
+                  max={100}
+                  step={0.1}
+                  accent="text-[#ff2a4b]"
+                  onChange={(val) => onUpdateEnemyWeapon('enemy_rocket_pods', { damage: val })}
+                />
+                <StatNumberField
+                  label="Splash Damage"
+                  value={rocketPodSpec.splashDamage ?? 1.2}
+                  unit="DMG"
+                  min={0.1}
+                  max={100}
+                  step={0.1}
+                  accent="text-[#ffb300]"
+                  onChange={(val) =>
+                    onUpdateEnemyWeapon('enemy_rocket_pods', { splashDamage: val })
+                  }
+                />
+                <StatNumberField
+                  label="Splash Drop"
+                  value={rocketPodSpec.splashRadiusM ?? 2.0}
+                  unit="M"
+                  min={0.5}
+                  max={10}
+                  step={0.25}
+                  accent="text-[#ff7b29]"
+                  onChange={(val) =>
+                    onUpdateEnemyWeapon('enemy_rocket_pods', { splashRadiusM: val })
+                  }
+                />
+                <StatNumberField
+                  label="Rocket Speed"
+                  value={rocketPodSpec.projectileSpeed}
+                  unit="M/S"
+                  min={8}
+                  max={120}
+                  step={1}
+                  accent="text-[#20df78]"
+                  onChange={(val) =>
+                    onUpdateEnemyWeapon('enemy_rocket_pods', { projectileSpeed: Math.round(val) })
+                  }
+                />
+                <StatNumberField
+                  label="Fire Rate"
+                  value={rocketPodSpec.rpm}
+                  unit="RPM"
+                  min={30}
+                  max={900}
+                  step={10}
+                  onChange={(val) =>
+                    onUpdateEnemyWeapon('enemy_rocket_pods', { rpm: Math.round(val) })
+                  }
+                />
+                <StatNumberField
+                  label="Pod Reload"
+                  value={rocketPodSpec.reloadSec}
+                  unit="SEC"
+                  min={1}
+                  max={30}
+                  step={0.5}
+                  accent="text-[#ffb300]"
+                  onChange={(val) => onUpdateEnemyWeapon('enemy_rocket_pods', { reloadSec: val })}
+                />
+                <StatNumberField
+                  label="Pod Capacity"
+                  value={rocketPodSpec.magSize}
+                  unit="RDS"
+                  min={2}
+                  max={60}
+                  step={2}
+                  onChange={(val) =>
+                    onUpdateEnemyWeapon('enemy_rocket_pods', { magSize: Math.round(val) })
+                  }
+                />
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Right: TTK Matrix */}
-        <div className="lg:col-span-7 bg-[#121721] border border-[#1e2638] p-5 space-y-4">
-          <div className="border-b border-[#1e2638] pb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-display text-sm font-semibold uppercase tracking-[0.06em] text-[#e1e2ea]">
-                Time-To-Kill Matrix vs {target.name}
-              </h2>
-              <p className="mt-0.5 text-xs text-[#8c9bb5]">
-                Simulated at {config.distanceM}m · Stagger at {target.staggerThreshold} DMG for{' '}
-                {target.staggerDurationSec.toFixed(1)}s ({target.staggerDamageMultiplier.toFixed(2)}x stacked DMG)
-              </p>
+        {/* Right: Modifiable Enemy Weapons & Shield Stats + Hostile Arsenal Telemetry Matrix */}
+        <div className="lg:col-span-7 space-y-4">
+          {/* Enemy Weapons & Ballistic Shield Parameter Editor */}
+          <div className="bg-[#121721] border border-[#1e2638] p-5 space-y-4">
+            <div className="border-b border-[#1e2638] pb-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm font-semibold uppercase tracking-[0.06em] text-[#e1e2ea]">
+                  Enemy Weapons &amp; Shield Parameters · {target.name}
+                </h2>
+                <p className="mt-0.5 text-xs text-[#8c9bb5]">
+                  Select any hostile weapon from the dropdown to inspect and modify its combat stats live.
+                </p>
+              </div>
+              <span className="font-mono text-[10px] uppercase tracking-[0.08em] px-2 py-1 border border-[#232d42] bg-[#0f141d] text-[#00f0ff]">
+                {arsenalInfo.hasShield ? `SHIELD: ${effectiveShieldHp} HP` : 'NO SHIELD'}
+              </span>
             </div>
+
+            <p className="text-xs text-[#8c9bb5] leading-relaxed">{target.description}</p>
+
+            {/* Ballistic Shield Summary Row */}
+            <div className="bg-[#0d111a] border border-[#1e2638] p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-[#00f0ff]">
+                  Ballistic Shield Rig · {target.code}
+                </div>
+                <div className="text-[11px] text-[#8c9bb5]">{arsenalInfo.shieldRoleNote}</div>
+              </div>
+              {arsenalInfo.hasShield ? (
+                <div className="w-40">
+                  <StatNumberField
+                    label="Shield HP"
+                    value={effectiveShieldHp}
+                    unit="HP"
+                    min={0}
+                    max={2000}
+                    step={10}
+                    accent="text-[#00f0ff]"
+                    onChange={(val) => onUpdateTarget(target.id, { shieldHp: Math.round(val) })}
+                  />
+                </div>
+              ) : (
+                <span className="font-mono text-[10px] uppercase text-[#606f89]">
+                  Not Fitted On Chassis
+                </span>
+              )}
+            </div>
+
+            {/* Enemy Weapon Selector Dropdown */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.08em] text-[#ffb300]">
+                <label htmlFor="enemy-weapon-selector">Select Enemy Weapon</label>
+                <span className="text-[#8c9bb5]">
+                  {chassisWeaponList.length} Equipped on {target.code} · {allEnemyWeaponIds.length} Total
+                </span>
+              </div>
+              <select
+                id="enemy-weapon-selector"
+                value={activeWeaponId}
+                onChange={(e) => setSelectedWeaponId(e.target.value as EnemyWeaponId)}
+                className="w-full bg-[#0f141d] border border-[#2a364f] focus:border-[#00f0ff] px-3 py-2.5 font-mono text-xs font-semibold text-[#e1e2ea] focus:outline-none cursor-pointer transition-colors"
+              >
+                <optgroup label={`Equipped on ${target.name} (${target.code})`}>
+                  {chassisWeaponList.map((wid) => {
+                    const spec = enemyWeapons[wid];
+                    const tag =
+                      wid === 'enemy_atgm' || wid === 'enemy_rocket_pods'
+                        ? 'MOUNTED POD'
+                        : spec.kind;
+                    return (
+                      <option key={wid} value={wid}>
+                        {spec.name} [{tag}] — {spec.damage} DMG · {spec.rpm} RPM
+                      </option>
+                    );
+                  })}
+                </optgroup>
+                {otherEnemyWeaponList.length > 0 && (
+                  <optgroup label="Other Hostile Weapons">
+                    {otherEnemyWeaponList.map((wid) => {
+                      const spec = enemyWeapons[wid];
+                      const tag =
+                        wid === 'enemy_atgm' || wid === 'enemy_rocket_pods'
+                          ? 'MOUNTED POD'
+                          : spec.kind;
+                      return (
+                        <option key={wid} value={wid}>
+                          {spec.name} [{tag}] — {spec.damage} DMG · {spec.rpm} RPM
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+
+            {/* Selected Enemy Weapon Modifiable Stats Card */}
+            {(() => {
+              const spec = activeWeaponSpec;
+              const wid = activeWeaponId;
+              const isEquipped = chassisEquippedIds.has(wid);
+              const isAtgm = wid === 'enemy_atgm';
+              const isRocketPod = wid === 'enemy_rocket_pods';
+              const isHalberd = wid === 'enemy_halberd' && Boolean(spec.comboDamages);
+
+              return (
+                <div
+                  className={`bg-[#0d111a] border p-4 space-y-3 ${
+                    isAtgm
+                      ? 'border-[#a855f7]/60'
+                      : isRocketPod
+                        ? 'border-[#ff7b29]/60'
+                        : spec.kind === 'MELEE'
+                          ? 'border-[#20df78]/50'
+                          : 'border-[#232d42]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1e2638] pb-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-display text-sm font-semibold uppercase tracking-[0.05em] text-[#e1e2ea]">
+                        {spec.name}
+                      </span>
+                      <span className="font-mono text-[9px] px-1.5 py-0.5 uppercase border border-[#232d42] bg-[#121721] text-[#00f0ff]">
+                        {isAtgm || isRocketPod ? 'MOUNTED POD' : spec.kind}
+                      </span>
+                      <span
+                        className={`font-mono text-[9px] px-1.5 py-0.5 uppercase border ${
+                          isEquipped
+                            ? 'border-[#20df78]/50 bg-[#20df78]/10 text-[#20df78]'
+                            : 'border-[#232d42] bg-[#121721] text-[#606f89]'
+                        }`}
+                      >
+                        {isEquipped ? `Equipped on ${target.code}` : 'Other Chassis'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 font-mono text-[10px] tabular-nums">
+                      <span className="text-[#ff2a4b]">
+                        BURST {activeWeaponDps.burstDps.toFixed(1)} DPS
+                      </span>
+                      {spec.kind === 'RANGED' && (
+                        <span className="text-[#ffb300]">
+                          SUST {activeWeaponDps.sustainedDps.toFixed(1)} DPS
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {spec.kind === 'RANGED' ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <StatNumberField
+                        label={
+                          spec.pellets > 1
+                            ? 'DMG / Pellet'
+                            : isRocketPod
+                              ? 'Direct DMG'
+                              : 'Damage'
+                        }
+                        value={spec.damage}
+                        unit="DMG"
+                        min={0.05}
+                        max={200}
+                        step={spec.damage < 2 ? 0.1 : 0.5}
+                        accent="text-[#ff2a4b]"
+                        onChange={(val) => onUpdateEnemyWeapon(wid, { damage: val })}
+                      />
+                      {isRocketPod ? (
+                        <>
+                          <StatNumberField
+                            label="Splash DMG"
+                            value={spec.splashDamage ?? 1.2}
+                            unit="DMG"
+                            min={0.1}
+                            max={100}
+                            step={0.1}
+                            accent="text-[#ffb300]"
+                            onChange={(val) => onUpdateEnemyWeapon(wid, { splashDamage: val })}
+                          />
+                          <StatNumberField
+                            label="Splash Drop"
+                            value={spec.splashRadiusM ?? 2.0}
+                            unit="M"
+                            min={0.5}
+                            max={10}
+                            step={0.25}
+                            accent="text-[#ff7b29]"
+                            onChange={(val) => onUpdateEnemyWeapon(wid, { splashRadiusM: val })}
+                          />
+                        </>
+                      ) : (
+                        <StatNumberField
+                          label="Pellets"
+                          value={spec.pellets}
+                          unit="x"
+                          min={1}
+                          max={32}
+                          step={1}
+                          accent="text-[#e1e2ea]"
+                          onChange={(val) =>
+                            onUpdateEnemyWeapon(wid, { pellets: Math.round(val) })
+                          }
+                        />
+                      )}
+                      <StatNumberField
+                        label="Fire Rate"
+                        value={spec.rpm}
+                        unit="RPM"
+                        min={20}
+                        max={1200}
+                        step={10}
+                        accent="text-[#00f0ff]"
+                        onChange={(val) => onUpdateEnemyWeapon(wid, { rpm: Math.round(val) })}
+                      />
+                      <StatNumberField
+                        label="Mag Size"
+                        value={spec.magSize}
+                        unit="RDS"
+                        min={1}
+                        max={120}
+                        step={1}
+                        onChange={(val) =>
+                          onUpdateEnemyWeapon(wid, { magSize: Math.round(val) })
+                        }
+                      />
+                      <StatNumberField
+                        label="Reload"
+                        value={spec.reloadSec}
+                        unit="SEC"
+                        min={0.5}
+                        max={30}
+                        step={0.5}
+                        accent="text-[#ffb300]"
+                        onChange={(val) => onUpdateEnemyWeapon(wid, { reloadSec: val })}
+                      />
+                      <StatNumberField
+                        label="Velocity"
+                        value={spec.projectileSpeed}
+                        unit="M/S"
+                        min={8}
+                        max={150}
+                        step={1}
+                        accent="text-[#20df78]"
+                        onChange={(val) =>
+                          onUpdateEnemyWeapon(wid, { projectileSpeed: Math.round(val) })
+                        }
+                      />
+                      <StatNumberField
+                        label="Base Spread"
+                        value={spec.baseSpreadDeg}
+                        unit="DEG"
+                        min={0}
+                        max={20}
+                        step={0.2}
+                        onChange={(val) => onUpdateEnemyWeapon(wid, { baseSpreadDeg: val })}
+                      />
+                      <StatNumberField
+                        label="Recoil / Shot"
+                        value={spec.recoilPerShotDeg}
+                        unit="DEG"
+                        min={0}
+                        max={20}
+                        step={0.1}
+                        onChange={(val) => onUpdateEnemyWeapon(wid, { recoilPerShotDeg: val })}
+                      />
+                      <StatNumberField
+                        label="Recoil Recov"
+                        value={spec.recoilRecoverPerSec}
+                        unit="°/S"
+                        min={0.5}
+                        max={20}
+                        step={0.2}
+                        onChange={(val) =>
+                          onUpdateEnemyWeapon(wid, { recoilRecoverPerSec: val })
+                        }
+                      />
+                      {isAtgm && (
+                        <StatNumberField
+                          label="Homing Turn"
+                          value={spec.homingTurnRateRad ?? 1.42}
+                          unit="RAD/S"
+                          min={0.1}
+                          max={5.0}
+                          step={0.05}
+                          accent="text-[#c084fc]"
+                          onChange={(val) =>
+                            onUpdateEnemyWeapon(wid, { homingTurnRateRad: val })
+                          }
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <StatNumberField
+                        label={isHalberd ? 'Hit 1 DMG' : 'Damage'}
+                        value={spec.damage}
+                        unit="DMG"
+                        min={0.5}
+                        max={200}
+                        step={0.5}
+                        accent="text-[#ff2a4b]"
+                        onChange={(val) =>
+                          onUpdateEnemyWeapon(
+                            wid,
+                            isHalberd && spec.comboDamages
+                              ? {
+                                  damage: val,
+                                  comboDamages: [
+                                    val,
+                                    spec.comboDamages[1] ?? val,
+                                    spec.comboDamages[2] ?? val,
+                                  ],
+                                }
+                              : { damage: val }
+                          )
+                        }
+                      />
+                      <StatNumberField
+                        label="Cadence"
+                        value={spec.rpm}
+                        unit="RPM"
+                        min={20}
+                        max={300}
+                        step={5}
+                        accent="text-[#00f0ff]"
+                        onChange={(val) => onUpdateEnemyWeapon(wid, { rpm: Math.round(val) })}
+                      />
+                      <StatNumberField
+                        label="Swing Time"
+                        value={spec.swingDurationSec ?? 0.5}
+                        unit="SEC"
+                        min={0.15}
+                        max={2.5}
+                        step={0.02}
+                        accent="text-[#20df78]"
+                        onChange={(val) =>
+                          onUpdateEnemyWeapon(wid, { swingDurationSec: val })
+                        }
+                      />
+                      {isHalberd && spec.comboDamages && (
+                        <>
+                          <StatNumberField
+                            label="Hit 2 DMG"
+                            value={spec.comboDamages[1] ?? 26}
+                            unit="DMG"
+                            min={0.5}
+                            max={200}
+                            step={0.5}
+                            accent="text-[#ffb300]"
+                            onChange={(val) =>
+                              onUpdateEnemyWeapon(wid, {
+                                comboDamages: [
+                                  spec.comboDamages?.[0] ?? spec.damage,
+                                  val,
+                                  spec.comboDamages?.[2] ?? 42,
+                                ],
+                              })
+                            }
+                          />
+                          <StatNumberField
+                            label="Hit 3 DMG"
+                            value={spec.comboDamages[2] ?? 42}
+                            unit="DMG"
+                            min={0.5}
+                            max={250}
+                            step={0.5}
+                            accent="text-[#ff2a4b]"
+                            onChange={(val) =>
+                              onUpdateEnemyWeapon(wid, {
+                                comboDamages: [
+                                  spec.comboDamages?.[0] ?? spec.damage,
+                                  spec.comboDamages?.[1] ?? 26,
+                                  val,
+                                ],
+                              })
+                            }
+                          />
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
-          <p className="text-sm text-[#8c9bb5] leading-relaxed">{target.description}</p>
+          {/* Enemy Arsenal Telemetry Summary Table (Click any row to edit above) */}
+          <div className="bg-[#121721] border border-[#1e2638] p-5 space-y-4">
+            <div className="border-b border-[#1e2638] pb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-sm font-semibold uppercase tracking-[0.06em] text-[#e1e2ea]">
+                  Hostile Weapon Telemetry Overview
+                </h2>
+                <p className="mt-0.5 text-xs text-[#8c9bb5]">
+                  Click any enemy weapon row to load its parameters in the selector above.
+                </p>
+              </div>
+              <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#8c9bb5]">
+                9 HOSTILE SYSTEMS
+              </span>
+            </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse font-mono text-xs tabular-nums">
-              <thead>
-                <tr className="border-b border-[#1e2638] text-[10px] uppercase tracking-[0.08em] text-[#8c9bb5]">
-                  <th className="py-2.5 pr-3">Weapon</th>
-                  <th className="py-2.5 px-3 text-right">Weakspot STK</th>
-                  <th className="py-2.5 px-3 text-right">Weakspot TTK</th>
-                  <th className="py-2.5 px-3 text-right">Body/Armor STK</th>
-                  <th className="py-2.5 pl-3 text-right">Body/Armor TTK</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#1e2638]">
-                {weapons.map((w) => {
-                  const weakStats = computeTheoreticalTelemetry(
-                    {
-                      ...config,
-                      weaponId: w.id,
-                      targetId: target.id,
-                      targetHp: target.defaultHp,
-                      aimZone: 'weakspot',
-                    },
-                    weapons,
-                    targets
-                  );
-                  const torsoStats = computeTheoreticalTelemetry(
-                    {
-                      ...config,
-                      weaponId: w.id,
-                      targetId: target.id,
-                      targetHp: target.defaultHp,
-                      aimZone: 'torso',
-                    },
-                    weapons,
-                    targets
-                  );
-                  return (
-                    <tr key={w.id} className="hover:bg-[#161c28] transition-colors">
-                      <td className="py-3 pr-3">
-                        <div className="font-display font-semibold text-[#e1e2ea]">{w.name}</div>
-                        <div className="text-[10px] text-[#8c9bb5]">
-                          {w.code} · {w.damageType}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3 text-right text-[#ff2a4b] font-semibold">
-                        {weakStats.theoreticalStk}
-                      </td>
-                      <td className="py-3 px-3 text-right text-[#20df78] font-bold">
-                        {weakStats.theoreticalTtkMs} ms
-                      </td>
-                      <td className="py-3 px-3 text-right text-[#00f0ff]">
-                        {torsoStats.theoreticalStk}
-                      </td>
-                      <td className="py-3 pl-3 text-right text-[#ffb300]">
-                        {torsoStats.theoreticalTtkMs} ms
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse font-mono text-xs tabular-nums">
+                <thead>
+                  <tr className="border-b border-[#1e2638] text-[10px] uppercase tracking-[0.08em] text-[#8c9bb5]">
+                    <th className="py-2.5 pr-3">Enemy Weapon</th>
+                    <th className="py-2.5 px-3 text-right">Damage</th>
+                    <th className="py-2.5 px-3 text-right">RPM</th>
+                    <th className="py-2.5 px-3 text-right">Mag / Reload</th>
+                    <th className="py-2.5 px-3 text-right">Vel / Swing</th>
+                    <th className="py-2.5 pl-3 text-right">Sustained DPS</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1e2638]">
+                  {allEnemyWeaponIds.map((wid) => {
+                    const spec = enemyWeapons[wid];
+                    const isEquipped = chassisEquippedIds.has(wid);
+                    const isSelectedRow = activeWeaponId === wid;
+                    const { burstDps, sustainedDps } = computeEnemyWeaponDps(spec);
+                    const dmgLabel =
+                      spec.id === 'enemy_rocket_pods'
+                        ? `${spec.damage} / ${spec.splashDamage ?? 1.2} (${(spec.splashRadiusM ?? 2).toFixed(1)}m)`
+                        : spec.comboDamages
+                          ? spec.comboDamages.join(' / ')
+                          : spec.pellets > 1
+                            ? `${spec.damage} × ${spec.pellets}`
+                            : `${spec.damage}`;
+                    return (
+                      <tr
+                        key={wid}
+                        onClick={() => setSelectedWeaponId(wid)}
+                        className={`transition-colors cursor-pointer ${
+                          isSelectedRow
+                            ? 'bg-[#00f0ff]/12 hover:bg-[#00f0ff]/18'
+                            : isEquipped
+                              ? 'bg-[#17202e]/70 hover:bg-[#1b2638]'
+                              : 'opacity-70 hover:bg-[#161c28]'
+                        }`}
+                      >
+                        <td className="py-2.5 pr-3">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`font-display font-semibold ${
+                                isSelectedRow ? 'text-[#00f0ff]' : 'text-[#e1e2ea]'
+                              }`}
+                            >
+                              {spec.name}
+                            </span>
+                            {isEquipped && (
+                              <span className="text-[9px] px-1 py-0.5 border border-[#20df78]/50 text-[#20df78] uppercase">
+                                {target.code}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#8c9bb5]">
+                            {spec.id === 'enemy_atgm' || spec.id === 'enemy_rocket_pods'
+                              ? 'MOUNTED POD'
+                              : spec.kind}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-[#ff2a4b] font-semibold">
+                          {dmgLabel}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-[#00f0ff]">
+                          {spec.rpm}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-[#ffb300]">
+                          {spec.kind === 'MELEE'
+                            ? '∞'
+                            : `${spec.magSize} / ${spec.reloadSec.toFixed(1)}s`}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-[#e1e2ea]">
+                          {spec.kind === 'MELEE'
+                            ? `${(spec.swingDurationSec ?? 0.5).toFixed(2)}s`
+                            : `${spec.projectileSpeed} m/s`}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right">
+                          <div className="text-[#20df78] font-bold">
+                            {sustainedDps.toFixed(1)} DPS
+                          </div>
+                          {spec.kind === 'RANGED' && (
+                            <div className="text-[9px] text-[#8c9bb5]">
+                              Burst {burstDps.toFixed(1)}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </div>

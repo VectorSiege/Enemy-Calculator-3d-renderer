@@ -94,6 +94,7 @@ import {
   BodyRegionKey,
   EnemyInternalComponents,
   EnemyLoadoutSpec,
+  EnemyWeaponCatalog,
   EnemyWeaponSpec,
   EngagementMetrics,
   GrenadeId,
@@ -262,6 +263,7 @@ interface DroneProjectile {
   turnRateRad?: number;
   speedMps?: number;
   sourceWeaponId?: EnemyWeaponSpec['id'];
+  splashDamage?: number;
   splashRadiusM?: number;
   canHitEnemies?: boolean;
   sourceActorUid?: number;
@@ -428,6 +430,7 @@ interface SimulationCanvas3DProps {
   weapons: WeaponProfile[];
   grenades?: GrenadeProfile[];
   targets: TargetProfile[];
+  enemyWeapons?: EnemyWeaponCatalog;
   consumableUsages: Record<GrenadeId, number>;
   weaponAmmoMap: Record<string, { mag: number; reserve: number }>;
   playerHp: number;
@@ -450,6 +453,7 @@ interface SimulationCanvas3DProps {
   onTriggerShot: () => boolean;
   onManualReload?: () => void;
   onUseMedkit: () => void;
+  onEnemyKilled?: () => void;
   onCollectAmmoBox: () => { collected: boolean; weaponCode: string; added: number };
   onCollectConsumableBox: () => { collected: boolean; summaryText: string };
   onSelectGrenade: (id: GrenadeId) => void;
@@ -717,6 +721,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
   weapons,
   grenades = GRENADES,
   targets,
+  enemyWeapons = ENEMY_WEAPONS,
   consumableUsages,
   weaponAmmoMap,
   playerHp,
@@ -739,6 +744,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
   onTriggerShot,
   onManualReload,
   onUseMedkit,
+  onEnemyKilled,
   onCollectAmmoBox,
   onCollectConsumableBox,
   onSelectGrenade,
@@ -894,6 +900,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
     weapons,
     grenades,
     targets,
+    enemyWeapons,
     consumableUsages,
     playerHp,
     magRemaining,
@@ -911,6 +918,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
     onTriggerShot,
     onManualReload,
     onUseMedkit,
+    onEnemyKilled,
     onCollectAmmoBox,
     onCollectConsumableBox,
     onSelectGrenade,
@@ -934,6 +942,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
     weapons,
     grenades,
     targets,
+    enemyWeapons,
     consumableUsages,
     playerHp,
     magRemaining,
@@ -951,6 +960,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
     onTriggerShot,
     onManualReload,
     onUseMedkit,
+    onEnemyKilled,
     onCollectAmmoBox,
     onCollectConsumableBox,
     onSelectGrenade,
@@ -1900,11 +1910,12 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
           ? patrolNodes[uid % patrolNodes.length]
           : null;
 
+      const enemyCatalog = propsRef.current.enemyWeapons;
       const rangedSpec = model.loadout.rangedWeaponId
-        ? ENEMY_WEAPONS[model.loadout.rangedWeaponId]
+        ? enemyCatalog[model.loadout.rangedWeaponId]
         : null;
       const podSpec = model.loadout.rocketPodWeaponId
-        ? ENEMY_WEAPONS[model.loadout.rocketPodWeaponId]
+        ? enemyCatalog[model.loadout.rocketPodWeaponId]
         : null;
 
       s.enemies.push({
@@ -2502,6 +2513,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
         actor.clawAnimType = 'NONE';
         if (wasAlive) {
           maybeDropLootOnKill(actor);
+          propsRef.current.onEnemyKilled?.();
         }
         const enemyTtkMs = Math.max(
           1,
@@ -2880,8 +2892,8 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
       // Misfire any remaining loaded rounds randomly outward
       const spec =
         kind === 'atgm'
-          ? ENEMY_WEAPONS.enemy_atgm
-          : ENEMY_WEAPONS.enemy_rocket_pods;
+          ? p.enemyWeapons.enemy_atgm
+          : p.enemyWeapons.enemy_rocket_pods;
       const loadedRounds = kind === 'atgm' ? actor.rangedMag : actor.podMag;
       if (kind === 'atgm') {
         actor.rangedMag = 0;
@@ -2925,13 +2937,14 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
             vz: wildDir.z * spec.projectileSpeed,
             gravity: 1.6,
             damage: spec.damage,
+            splashDamage: spec.splashDamage ?? spec.damage,
             attackerName: `${actor.profile.name} (Misfire)`,
             life: 4.0,
             isHoming: false,
             turnRateRad: 0,
             speedMps: spec.projectileSpeed,
             sourceWeaponId: spec.id,
-            splashRadiusM: spec.splashRadiusM ?? (kind === 'atgm' ? 1.4 : 1.0),
+            splashRadiusM: spec.splashRadiusM ?? (kind === 'atgm' ? 1.4 : 2.0),
             canHitEnemies: true,
             sourceActorUid: actor.uid,
             ignoreSelfSec: 0.28,
@@ -4386,7 +4399,10 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
           actor === directActor && directSubPart
             ? {
                 ...actor.profile,
-                torsoMultiplier: directSubPart === 'atgm' ? 0.6 : 0.8,
+                torsoMultiplier:
+                  directSubPart === 'atgm'
+                    ? actor.profile.atgmPodArmorMult ?? 0.6
+                    : actor.profile.rocketPodArmorMult ?? 0.8,
               }
             : actor.profile;
         const res = resolveMeleeHit(
@@ -4925,7 +4941,13 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
             const targetsForHit = subPart
               ? p.targets.map((tp) =>
                   tp.id === actor.profile.id
-                    ? { ...tp, torsoMultiplier: subPart === 'atgm' ? 0.6 : 0.8 }
+                    ? {
+                        ...tp,
+                        torsoMultiplier:
+                          subPart === 'atgm'
+                            ? tp.atgmPodArmorMult ?? 0.6
+                            : tp.rocketPodArmorMult ?? 0.8,
+                      }
                     : tp
                 )
               : p.targets;
@@ -7417,6 +7439,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
             turnRateRad: spec.homingTurnRateRad ?? 0,
             speedMps: spec.projectileSpeed,
             sourceWeaponId: spec.id,
+            splashDamage: spec.splashDamage,
             splashRadiusM: spec.splashRadiusM,
           });
         };
@@ -7480,7 +7503,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
           }
 
           const rangedSpec = actor.loadout.rangedWeaponId
-            ? ENEMY_WEAPONS[actor.loadout.rangedWeaponId]
+            ? p.enemyWeapons[actor.loadout.rangedWeaponId]
             : null;
           if (actor.rangedRecoilDeg > 0) {
             const recov = rangedSpec ? rangedSpec.recoilRecoverPerSec : 6;
@@ -7755,7 +7778,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
             actor.model.leftLeg.rotation.x = 0;
             actor.model.rightLeg.rotation.x = 0;
 
-            const atgmSpec = rangedSpec ?? ENEMY_WEAPONS.enemy_atgm;
+            const atgmSpec = rangedSpec ?? p.enemyWeapons.enemy_atgm;
             actor.lastEffectiveAccuracy = THREE.MathUtils.clamp(
               1 - (atgmSpec.baseSpreadDeg + actor.rangedRecoilDeg + compSpreadPenaltyDeg) / 18,
               0.12,
@@ -7874,10 +7897,10 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
           const effectiveMeleeReach = actor.meleeDist + (targetTurret ? 0.35 : 0);
           const isSwarmer = actor.profile.silhouette === 'swarmer';
 
-          // Brute Shoulder Rocket Pods volley (240 RPM, 24 rounds, 9s reload, 30 m/s, 1m drop-radius splash)
+          // Brute Shoulder Rocket Pods volley (240 RPM, 24 rounds, 9s reload, 30 m/s, 0.8 direct / 1.2 splash @ 2m drop)
           const podSpec =
             actor.loadout.rocketPodWeaponId && !comp.rocketPodDestroyed
-              ? ENEMY_WEAPONS[actor.loadout.rocketPodWeaponId]
+              ? p.enemyWeapons[actor.loadout.rocketPodWeaponId]
               : null;
           if (podSpec) {
             if (actor.podReloadTimer > 0) {
@@ -8646,7 +8669,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
             const specMult = actor.profile.specialAttackSpeedMult * armMeleeSpeedMult;
             const meleeSpec =
               actor.loadout.meleeWeaponId && !comp.armsDestroyed.rightArm
-                ? ENEMY_WEAPONS[actor.loadout.meleeWeaponId]
+                ? p.enemyWeapons[actor.loadout.meleeWeaponId]
                 : null;
             const canSwingLeft = !comp.armsDestroyed.leftArm && !actor.loadout.hasShield;
             const canSwingRight = !comp.armsDestroyed.rightArm;
@@ -8745,13 +8768,17 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
                 }
               }
             } else if (meleeSpec && actor.clawAnimType === 'RIGHT') {
-              // Energetic multi-joint Sword / Great Sword / Halberd Animations with hip twist, footwork & counterbalance
-              const baseRate =
-                meleeSpec.id === 'enemy_long_sword'
-                  ? 3.1
-                  : meleeSpec.id === 'enemy_great_sword'
-                    ? 1.45
-                    : 2.25;
+              // Energetic multi-joint Sword / Great Sword / Halberd Animations driven by live swingDurationSec
+              const swingDur = Math.max(
+                0.12,
+                meleeSpec.swingDurationSec ??
+                  (meleeSpec.id === 'enemy_long_sword'
+                    ? 0.36
+                    : meleeSpec.id === 'enemy_great_sword'
+                      ? 0.84
+                      : 0.52)
+              );
+              const baseRate = 1 / swingDur;
               actor.clawAnimPhase += delta * baseRate * atkMult;
               const pNorm = Math.min(1, actor.clawAnimPhase);
               const swing = Math.sin(pNorm * Math.PI);
@@ -8869,12 +8896,8 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
                 actor.model.bodyGroup.rotation.set(0, 0, 0);
                 actor.model.bodyGroup.position.y = 0;
                 actor.clawAnimType = 'NONE';
-                actor.attackCooldown =
-                  (meleeSpec.id === 'enemy_long_sword'
-                    ? 0.92
-                    : meleeSpec.id === 'enemy_great_sword'
-                      ? 1.55
-                      : 1.18) / atkMult;
+                const cadenceSec = Math.max(0.2, 60 / Math.max(10, meleeSpec.rpm));
+                actor.attackCooldown = cadenceSec / atkMult;
               }
             } else if (actor.clawAnimType === 'LEFT' || actor.clawAnimType === 'RIGHT') {
               actor.clawAnimPhase += delta * 3.0 * atkMult;
@@ -9008,7 +9031,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
           actor.model.root.lookAt(combatTargetX, 0, combatTargetZ);
         }
 
-        // Helper for 1m drop-radius rocket pod / misfire explosions
+        // Helper for rocket pod / misfire explosions (e.g. 1.2 splash damage at 2.0m linear drop radius)
         const triggerEnemyRocketExplosion = (
           impactPos: THREE.Vector3,
           proj: DroneProjectile,
@@ -9016,23 +9039,26 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
         ) => {
           const r = proj.splashRadiusM ?? 0;
           if (r <= 0) return;
-          spawnExplosionRing(impactPos.x, Math.max(0.18, impactPos.y), impactPos.z, 0xff6a00, r * 1.4);
+          const splashBase = proj.splashDamage ?? proj.damage;
+          spawnExplosionRing(impactPos.x, Math.max(0.18, impactPos.y), impactPos.z, 0xff6a00, r * 1.15);
           soundEngine.playGrenadeExplode();
 
-          // Splash damage to player with linear distance drop over 1m radius
+          // Splash damage to player with linear distance drop over drop radius (preserves fractional damage)
           if (p.playerHp > 0 && directHit?.kind !== 'PLAYER') {
             const dp = Math.hypot(impactPos.x - s.playerX, impactPos.y - 1.15, impactPos.z - s.playerZ);
             if (dp < r) {
               const factor = THREE.MathUtils.clamp(1 - dp / r, 0, 1);
-              const splashDmg = Math.max(1, Math.round(proj.damage * factor));
-              setDamageFlashAlpha((prev) => Math.max(prev, 0.22));
-              p.onEnemyWeaponAttack(
-                'ENEMY_RANGED',
-                splashDmg,
-                proj.attackerName,
-                'Rocket Splash (1m)',
-                Math.max(1, Math.round(Math.hypot(impactPos.x - s.playerX, impactPos.z - s.playerZ)))
-              );
+              const splashDmg = Math.round(splashBase * factor * 100) / 100;
+              if (splashDmg > 0) {
+                setDamageFlashAlpha((prev) => Math.max(prev, 0.22));
+                p.onEnemyWeaponAttack(
+                  'ENEMY_RANGED',
+                  splashDmg,
+                  proj.attackerName,
+                  `Rocket Splash (${r.toFixed(1)}m)`,
+                  Math.max(1, Math.round(Math.hypot(impactPos.x - s.playerX, impactPos.z - s.playerZ)))
+                );
+              }
             }
           }
 
@@ -9043,7 +9069,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
             const dt = Math.hypot(impactPos.x - tur.pos.x, impactPos.y - tur.pos.y, impactPos.z - tur.pos.z);
             if (dt < r + 0.35) {
               const factor = THREE.MathUtils.clamp(1 - dt / (r + 0.35), 0, 1);
-              damageDeployableTurret(tur, Math.max(1, Math.round(proj.damage * factor)));
+              damageDeployableTurret(tur, Math.max(1, Math.round(splashBase * factor)));
             }
           }
 
@@ -9053,7 +9079,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
             const dc = Math.hypot(impactPos.x - cov.x, impactPos.z - cov.z);
             if (dc < r + 0.6) {
               const factor = THREE.MathUtils.clamp(1 - dc / (r + 0.6), 0, 1);
-              damageCover(cov, Math.max(1, Math.round(proj.damage * 2.0 * factor)));
+              damageCover(cov, Math.max(1, Math.round(splashBase * 2.0 * factor)));
             }
           }
 
@@ -9064,7 +9090,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
               const de = Math.hypot(impactPos.x - actor.x, impactPos.z - actor.z);
               if (de < r + 0.4 * actor.profile.scaleXZ) {
                 const factor = THREE.MathUtils.clamp(1 - de / (r + 0.4 * actor.profile.scaleXZ), 0, 1);
-                const eDmg = Math.max(1, Math.round(proj.damage * factor));
+                const eDmg = Math.max(1, Math.round(splashBase * factor));
                 const out = applyDamageAndStagger(actor, Math.max(0, actor.hp - eDmg), 6);
                 applyComponentHit(actor, 'torso', impactPos.y, eDmg, false, out.killed);
                 pushHitVisuals(eDmg, false, out.killed, out.triggeredStagger, 0, {
@@ -9227,12 +9253,12 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
               remove = true;
               hitSplashTarget = { kind: 'PLAYER' };
               setDamageFlashAlpha((prev) => Math.max(prev, 0.24));
-              if (proj.sourceWeaponId && proj.sourceWeaponId !== 'enemy_atgm') {
+              if (proj.sourceWeaponId) {
                 p.onEnemyWeaponAttack(
                   'ENEMY_RANGED',
                   proj.damage,
                   proj.attackerName,
-                  ENEMY_WEAPONS[proj.sourceWeaponId]?.name ?? 'Ranged Fire',
+                  p.enemyWeapons[proj.sourceWeaponId]?.name ?? 'Ranged Fire',
                   Math.max(1, Math.round(Math.hypot(proj.mesh.position.x - s.playerX, proj.mesh.position.z - s.playerZ)))
                 );
               } else {
@@ -9824,7 +9850,10 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
                 const hDist = muzzleW.distanceTo(actualImpact);
                 const falloff = computeConsumableFalloff(turretProfile, hDist);
                 const zoneMult = hitSubPart
-                  ? (hitSubPart === 'atgm' ? 0.6 : 0.8) * (lockedActor.staggerTimer > 0 ? lockedActor.profile.staggerDamageMultiplier : 1.0)
+                  ? (hitSubPart === 'atgm'
+                      ? lockedActor.profile.atgmPodArmorMult ?? 0.6
+                      : lockedActor.profile.rocketPodArmorMult ?? 0.8) *
+                    (lockedActor.staggerTimer > 0 ? lockedActor.profile.staggerDamageMultiplier : 1.0)
                   : computeConsumableZoneMult(turretProfile, lockedActor, hitZone);
                 const dmg = Math.max(1, Math.round(turretProfile.damage * falloff * zoneMult));
                 const nextHp = Math.max(0, lockedActor.hp - dmg);
@@ -10002,13 +10031,13 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
           if (dc.rocketPodDestroyed) compFlags.push('NO-PODS');
           const weaponNames: string[] = [];
           if (displayActor.loadout.rangedWeaponId) {
-            weaponNames.push(ENEMY_WEAPONS[displayActor.loadout.rangedWeaponId].name);
+            weaponNames.push(p.enemyWeapons[displayActor.loadout.rangedWeaponId].name);
           }
           if (displayActor.loadout.meleeWeaponId) {
-            weaponNames.push(ENEMY_WEAPONS[displayActor.loadout.meleeWeaponId].name);
+            weaponNames.push(p.enemyWeapons[displayActor.loadout.meleeWeaponId].name);
           }
           if (displayActor.loadout.rocketPodWeaponId) {
-            weaponNames.push(ENEMY_WEAPONS[displayActor.loadout.rocketPodWeaponId].name);
+            weaponNames.push(p.enemyWeapons[displayActor.loadout.rocketPodWeaponId].name);
           }
 
           setFocusedHud({
@@ -11319,6 +11348,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
               <button
                 type="button"
                 onClick={onUseMedkit}
+                title="Medkit (+40% HP · 8s cooldown, -0.7s per kill)"
                 disabled={playerHp <= 0 || playerHp >= maxPlayerHp || medkitCooldownSec > 0}
                 className={`px-1.5 py-0.5 border flex items-center gap-1 uppercase transition-colors ${
                   playerHp > 0 && playerHp < maxPlayerHp && medkitCooldownSec <= 0
@@ -11329,7 +11359,7 @@ export const SimulationCanvas3D: React.FC<SimulationCanvas3DProps> = ({
                 <Heart size={10} />
                 <span>
                   MEDKIT{' '}
-                  {medkitCooldownSec > 0 ? `${medkitCooldownSec.toFixed(0)}S` : '+40%'}
+                  {medkitCooldownSec > 0 ? `${medkitCooldownSec.toFixed(1)}S` : '+40%'}
                 </span>
               </button>
 

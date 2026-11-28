@@ -187,6 +187,11 @@ export interface TargetProfile {
   specialAttackSpeedMult: number;
   clawDamage: number;
   dualClawDamage: number;
+  shieldHp?: number; // ballistic shield HP for shielded chassis variants (0 disables shield)
+  atgmPodHp?: number; // dorsal ATGM launcher pod HP (Vanguard Drone)
+  atgmPodArmorMult?: number; // armor damage multiplier on ATGM pod hits
+  rocketPodHp?: number; // twin shoulder rocket pods HP (Ravager Brute)
+  rocketPodArmorMult?: number; // armor damage multiplier on rocket pod hits
   threatRating: string;
   description: string;
 }
@@ -244,11 +249,14 @@ export type EnemyMeleeWeaponId =
   | 'enemy_great_sword'
   | 'enemy_halberd';
 
+export type EnemyWeaponId = EnemyRangedWeaponId | EnemyMeleeWeaponId;
+
 export interface EnemyWeaponSpec {
-  id: EnemyRangedWeaponId | EnemyMeleeWeaponId;
+  id: EnemyWeaponId;
   kind: 'RANGED' | 'MELEE';
   name: string;
   damage: number;
+  splashDamage?: number;
   comboDamages?: number[];
   pellets: number;
   rpm: number;
@@ -264,6 +272,8 @@ export interface EnemyWeaponSpec {
   swingStyle?: 'LONG_SWORD' | 'GREAT_SWORD' | 'HALBERD';
   colorHex: number;
 }
+
+export type EnemyWeaponCatalog = Record<EnemyWeaponId, EnemyWeaponSpec>;
 
 export interface EnemyLoadoutSpec {
   hasShield: boolean;
